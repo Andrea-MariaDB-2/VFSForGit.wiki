@@ -1,0 +1,144 @@
+Welcome to the VFSForGit wiki!
+
+
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+	xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+	>
+
+<channel>
+	<title>Saeed Noursalehi &#8211; Azure DevOps Blog</title>
+	<atom:link href="https://devblogs.microsoft.com/devops/author/noursale03hotmail-com/feed/" rel="self" type="application/rss+xml" />
+	<link>https://devblogs.microsoft.com/devops</link>
+	<description>DevOps, Git, and Agile updates from the team building Azure DevOps</description>
+	<lastBuildDate>Fri, 15 Feb 2019 01:36:43 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	
+
+<image>
+	<url>https://devblogs.microsoft.com/devops/wp-content/uploads/sites/6/2018/10/Microsoft-Favicon.png</url>
+	<title>Saeed Noursalehi &#8211; Azure DevOps Blog</title>
+	<link>https://devblogs.microsoft.com/devops</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+	<item>
+		<title>GVFS for Mac</title>
+		<link>https://devblogs.microsoft.com/devops/gvfs-for-mac/</link>
+					<comments>https://devblogs.microsoft.com/devops/gvfs-for-mac/#comments</comments>
+		
+		<dc:creator><![CDATA[Saeed Noursalehi]]></dc:creator>
+		<pubDate>Thu, 15 Mar 2018 16:01:39 +0000</pubDate>
+				<category><![CDATA[DevOps]]></category>
+		<guid isPermaLink="false">https://blogs.msdn.microsoft.com/devops/?p=41165</guid>
+
+					<description><![CDATA[<p>Over the last couple of years, we built GVFS to enable the Windows team to work in a Git repo that is orders of magnitude larger than any repo in existence before it.<br />
+GVFS is currently only supported on Windows 10.</p>
+<p>The post <a rel="nofollow" href="https://devblogs.microsoft.com/devops/gvfs-for-mac/">GVFS for Mac</a> appeared first on <a rel="nofollow" href="https://devblogs.microsoft.com/devops">Azure DevOps Blog</a>.</p>
+]]></description>
+										<content:encoded><![CDATA[<p>Over the last couple of years, we built <a href="https://gvfs.io">GVFS</a> to enable the Windows team to work in a Git repo that is <a href="https://www.visualstudio.com/learn/git-at-scale/">orders of magnitude larger</a> than any repo in existence before it.</p>
+<p>GVFS is currently only supported on Windows 10. We recently announced that we&#8217;re investigating how to build GVFS on other platforms. I&#8217;m excited to say that we&#8217;ve made good progress on a prototype design for GVFS for Mac, and I&#8217;ll share some of those details here.</p>
+<p>GVFS for Windows is made of up three main pieces:</p>
+<ol>
+<li>Patches to Git, to make it work efficiently with a virtualized file system.</li>
+<li>A file system filter driver that intercepts some file system operations and asks a user mode process about how to respond to things like directory enumerations and file contents.</li>
+<li>A user mode process that knows how to interpret the state of a Git repo to respond to file system queries, and how to respond to file system events to modify the state of the Git repo.</li>
+</ol>
+<p>If you&#8217;re interested, you can <a href="https://www.visualstudio.com/learn/gvfs-architecture/">read much more about how it works</a> and peruse the <a href="https://github.com/Microsoft/GVFS">code</a>.</p>
+<p>Items 1 and 3 are not inherently tied to any operating system, but item 2 is very much tied to the specific operating system, file system, and driver model. This is the piece that has to be rewritten for each OS, and we now have a decent idea of how we&#8217;ll build it for the Mac.</p>
+<h2 id="design-approach">Design approach</h2>
+<p>Windows has a concept of file system <i>filter</i> drivers, which can stack on top of an existing file system driver and modify its behavior. MacOS does not support stacking drivers in this way, so we explored different approaches. The option we&#8217;ve landed on uses a <a href="https://developer.apple.com/library/content/technotes/tn2127/_index.html">Kauth</a> kernel extension to a similar effect.</p>
+<p>When an application accesses a file or directory, the kernel needs to decide if the current user has access to that object or not. Kauth allows a custom kernel extension (kext) to register for these authorization requests and have a say in answering that question. This gives us some interesting capabilities:</p>
+<ul>
+<li>We can block an application as it is about to enumerate a directory, so that we can fill in placeholder files/directories for its children. This gives us the ability to dynamically enumerate the structure of the file system, on demand.</li>
+<li>We can block an application that is about to read a file, so that we can fill in its contents. This gives us the ability to download file contents on demand.</li>
+<li>We can detect when the user is modifying files, so that we can inform Git that these files might be dirty.</li>
+<li>We can reject certain operations, like deletes to special files, or requests from file system crawlers that would otherwise aggressively hydrate the entire virtualized file system and break any attempts at loading things on demand.</li>
+</ul>
+<p>To make this all work, we&#8217;ve created a concept of placeholder directories and placeholder files. We indicate that a directory or file is a placeholder by setting a file flag on it, so that the kext can quickly check a vnode to see if it is a virtual item that it needs to worry about. If not, the kext quickly returns, to avoid adding any unnecessary overhead to system IO.</p>
+<p>When a new virtualization root is created, we initially create an empty placeholder directory, with no children on disk. The first time our kext (GvKext) receives a request to authorize enumeration on this directory, the kext blocks the enumeration request and sends a message over a port to a user mode process (GVFS) and asks it to write out placeholder entries on disk for the children of that directory. Once those child placeholders have been written, GVFS sends a message to GvKext and lets it know that it can unblock the enumeration request. The application then completes its enumeration and, other than seeing a slight delay, doesn&#8217;t notice that there is anything special about this directory.</p>
+<p>Similarly whenever GvKext receives a request to authorize read access to a file, it checks if the file is still empty, blocks the IO, and asks GVFS to fill in the contents of the file. Once the contents are available, GVFS sends a message to GvKext, which then unblocks the read.</p>
+<h2 id="prototype-results">Prototype results</h2>
+<p>Our current prototype GVFS doesn&#8217;t actually do anything with a Git repo. All it does for now is just mirror an existing physical folder on disk, and project it as a virtual folder. This simple setup has allowed us to validate the approach of building a Kauth kext to virtualize the file system and hit two critical goals:</p>
+<ul>
+<li>App compat, especially for build tools.</li>
+<li>Perf of accessing an already-hydrated file.</li>
+</ul>
+<p>To validate these goals, we cloned some large, complex Mac codebases, then created virtual projections of them, and built the codebases on top of the virtual projection. This helped us find and fix some interesting bugs, but we now have reliably passing builds on top of virtualized folders.</p>
+<p>In addition, we have been able to demonstrate that a second full build finishes within about 10% of the time of a full build on a non-virtualized folder. We still need to work on bringing this number down, but it&#8217;s quite encouraging that a non-optimized prototype implementation is already within 10%.</p>
+<p>For reference, with a FUSE-based prototype, we were never able to get better than 150% overhead for accessing an already-hydrated file.</p>
+<h2 id="whats-next">What&#8217;s next?</h2>
+<p>Currently we&#8217;ve just built a prototype version of the kext. We still have a lot of work left to make it full-featured, robust, performant, diagnosable, and production ready. We also plan to do quite a bit of cleanup and refactoring in the GVFS user mode codebase, to allow that same code to run on Mac using .NET Core. As these pieces start to come together over the next few months, we&#8217;ll get some brave early adopters to start using it and send us feedback.</p>
+<p>We plan to publish all of the code for GVFS for Mac in our public repo. We&#8217;re also planning to change our development process to code in the open, rather than do occasional code dumps to the public repo. More info will be available on this very soon.</p>
+<p>The post <a rel="nofollow" href="https://devblogs.microsoft.com/devops/gvfs-for-mac/">GVFS for Mac</a> appeared first on <a rel="nofollow" href="https://devblogs.microsoft.com/devops">Azure DevOps Blog</a>.</p>
+]]></content:encoded>
+					
+					<wfw:commentRss>https://devblogs.microsoft.com/devops/gvfs-for-mac/feed/</wfw:commentRss>
+			<slash:comments>1</slash:comments>
+		
+		
+			</item>
+		<item>
+		<title>Announcing GVFS (Git Virtual File System)</title>
+		<link>https://devblogs.microsoft.com/devops/announcing-gvfs-git-virtual-file-system/</link>
+					<comments>https://devblogs.microsoft.com/devops/announcing-gvfs-git-virtual-file-system/#comments</comments>
+		
+		<dc:creator><![CDATA[Saeed Noursalehi]]></dc:creator>
+		<pubDate>Fri, 03 Feb 2017 13:08:50 +0000</pubDate>
+				<category><![CDATA[Agile]]></category>
+		<category><![CDATA[DevOps]]></category>
+		<category><![CDATA[Git & Version Control]]></category>
+		<guid isPermaLink="false">https://blogs.msdn.microsoft.com/visualstudioalm/?p=27746</guid>
+
+					<description><![CDATA[<p>Here at Microsoft we have teams of all shapes and sizes, and many of them are already using Git or are moving that way. For the most part, the Git client and Team Services Git repos work great for them. However,</p>
+<p>The post <a rel="nofollow" href="https://devblogs.microsoft.com/devops/announcing-gvfs-git-virtual-file-system/">Announcing GVFS (Git Virtual File System)</a> appeared first on <a rel="nofollow" href="https://devblogs.microsoft.com/devops">Azure DevOps Blog</a>.</p>
+]]></description>
+										<content:encoded><![CDATA[<p>Here at Microsoft we have teams of all shapes and sizes, and many of them are already using Git or are moving that way. For the most part, the Git client and Team Services Git repos work great for them. However, we also have a handful of teams with repos of unusual size! For example, the Windows codebase has over 3.5 million files and is over 270 GB in size. The Git client was never designed to work with repos with that many files or that much content. You can see that in action when you run &#8220;git checkout&#8221; and it takes up to 3 hours, or even a simple &#8220;git status&#8221; takes almost 10 minutes to run. That&#8217;s assuming you can get past the &#8220;git clone&#8221;, which takes 12+ hours.</p>
+<p>Even so, we are fans of Git, and we were not deterred. That&#8217;s why we&#8217;ve been working hard on a solution that allows the Git client to scale to repos of any size. Today, we&#8217;re introducing GVFS (Git Virtual File System), which virtualizes the file system beneath your repo and makes it appear as though all the files in your repo are present, but in reality only downloads a file the first time it is opened. GVFS also actively manages how much of the repo Git has to consider in operations like checkout and status, since any file that has not been hydrated can be safely ignored. And because we do this all at the file system level, your IDEs and build tools don&#8217;t need to change at all!</p>
+<p>In a repo that is this large, no developer builds the entire source tree. Instead, they typically download the build outputs from the most recent official build, and only build a small portion of the sources related to the area they are modifying. Therefore, even though there are over 3 million files in the repo, a typical developer will only need to download and use about 50-100K of those files.</p>
+<p>With GVFS, this means that they now have a Git experience that is much more manageable: clone now takes a few minutes instead of 12+ hours, checkout takes 30 seconds instead of 2-3 hours, and status takes 4-5 seconds instead of 10 minutes. And we&#8217;re working on making those numbers even better. (Of course, the tradeoff is that their first build takes a little longer because it has to download each of the files that it is building, but subsequent builds are no slower than normal.)</p>
+<p>While GVFS is still in progress, we&#8217;re excited to announce that we are open sourcing the client code at <a href="https://github.com/Microsoft/gvfs">https://github.com/Microsoft/gvfs</a>. Feel free to give it a try, but please be aware that it still relies on a pre-release file system driver. The driver binaries are also available for preview as a NuGet package, and your best bet is to play with GVFS in a VM and not in any production environment.</p>
+<p>In addition to the GVFS sources, we&#8217;ve also made some changes to Git to allow it to work well on a GVFS-backed repo, and those sources are available at <a href="https://github.com/Microsoft/git">https://github.com/Microsoft/git</a>. And lastly, GVFS relies on a protocol extension that any service can implement; the protocol is available at <a href="https://github.com/Microsoft/gvfs/blob/master/Protocol.md">https://github.com/Microsoft/gvfs/blob/master/Protocol.md</a>.</p>
+<p>Edited February 6: Brian Harry <a href="https://devblogs.microsoft.com/bharry/scaling-git-and-some-back-story/">discusses GVFS over on his blog</a>, too.</p>
+<p>The post <a rel="nofollow" href="https://devblogs.microsoft.com/devops/announcing-gvfs-git-virtual-file-system/">Announcing GVFS (Git Virtual File System)</a> appeared first on <a rel="nofollow" href="https://devblogs.microsoft.com/devops">Azure DevOps Blog</a>.</p>
+]]></content:encoded>
+					
+					<wfw:commentRss>https://devblogs.microsoft.com/devops/announcing-gvfs-git-virtual-file-system/feed/</wfw:commentRss>
+			<slash:comments>30</slash:comments>
+		
+		
+			</item>
+		<item>
+		<title>Announcing Git-LFS on all VSO Git repos</title>
+		<link>https://devblogs.microsoft.com/devops/announcing-git-lfs-on-all-vso-git-repos/</link>
+		
+		<dc:creator><![CDATA[Saeed Noursalehi]]></dc:creator>
+		<pubDate>Thu, 01 Oct 2015 08:09:23 +0000</pubDate>
+				<category><![CDATA[DevOps]]></category>
+		<category><![CDATA[Git & Version Control]]></category>
+		<guid isPermaLink="false">https://blogs.msdn.microsoft.com/visualstudioalm/2015/10/01/announcing-git-lfs-on-all-vso-git-repos/</guid>
+
+					<description><![CDATA[<p>All Visual Studio Online Git repos now support&#160;Git-LFS, with unlimited free storage! Git-LFS is an extension to Git that replaces large files in your repo with placeholder files, and stores the contents of those large files in a separate store on the server.&#160;</p>
+<p>The post <a rel="nofollow" href="https://devblogs.microsoft.com/devops/announcing-git-lfs-on-all-vso-git-repos/">Announcing Git-LFS on all VSO Git repos</a> appeared first on <a rel="nofollow" href="https://devblogs.microsoft.com/devops">Azure DevOps Blog</a>.</p>
+]]></description>
+										<content:encoded><![CDATA[<p>All Visual Studio Online Git repos now support&nbsp;<a href="https://git-lfs.github.com/">Git-LFS</a>, with unlimited free storage! Git-LFS is an extension to Git that replaces large files in your repo with placeholder files, and stores the contents of those large files in a separate store on the server.&nbsp; This allows you to add binary files to a repo without creating a lot of bloat in your repo&rsquo;s history.&nbsp; When used carefully, this can make it easier to manage binaries as part of your sources.</p>
+<p>To use Git-LFS, simply install GitHub&rsquo;s Git-LFS client, follow the Getting Started&nbsp;<a href="https://git-lfs.github.com/">instructions</a>&nbsp;to set it up and use it on your local repo, and then push to your VSO Git repo.&nbsp; There is no need to configure anything on your VSO Git repo, it&rsquo;ll just work.&nbsp; Just make sure you can authenticate and you&rsquo;ll be good to go (<a href="https://msdn.microsoft.com/en-us/Library/vs/alm/Code/git/command-prompt#GetsetuptousethecommandprompttoolsCreateapersonalaccesstokenforyourVisualStudioOnlineaccount">personal access tokens</a>&nbsp;will make your life a lot easier).</p>
+<p>VSO has always provided unlimited free storage for Git repos, and we are extending that to Git-LFS too.&nbsp; You should still be careful and make sure to only include files in your repo that actually make sense for your needs, but do it because it makes sense for your team, not because of cost.</p>
+<p>Coming soon, Team Foundation Server 2015 Update 1 will also support Git-LFS.&nbsp; There is currently one caveat to that, which is that the Git-LFS client doesn&rsquo;t support NTLM authentication.&nbsp; However, we are working on adding that feature and we will submit it to GitHub once it is ready.&nbsp; We hope to land that around the same time that TFS 2015 Update 1 releases.</p>
+<p>Thanks,<br>Saeed Noursalehi</p></p>
+<p>The post <a rel="nofollow" href="https://devblogs.microsoft.com/devops/announcing-git-lfs-on-all-vso-git-repos/">Announcing Git-LFS on all VSO Git repos</a> appeared first on <a rel="nofollow" href="https://devblogs.microsoft.com/devops">Azure DevOps Blog</a>.</p>
+]]></content:encoded>
+					
+		
+		
+			</item>
+	</channel>
+</rss>**_``* ``_**
